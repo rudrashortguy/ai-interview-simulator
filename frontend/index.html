@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Interview Simulator</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+body { background: #0f172a; color: #fff; font-family: system-ui, sans-serif; }
+.card { background: rgba(255,255,255,0.06); border-radius: 12px; padding: 16px; }
+input, textarea, select { background: rgba(255,255,255,0.1); color: #fff; border: 1px solid rgba(255,255,255,0.2); padding: 8px; border-radius: 6px; width: 100%; }
+button { background: #8b5cf6; padding: 8px 16px; border-radius: 6px; border: none; color: #fff; cursor: pointer; }
+button:hover { opacity: 0.9; }
+.timer { font-variant-numeric: tabular-nums; }
+.fade-in { animation: fadeIn 0.5s; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+const API = 'http://localhost:8000';
+
+function Timer({ running, onEnd }) {
+  const [secs, setSecs] = useState(45 * 60);
+  useEffect(() => {
+    if (!running) return;
+    if (secs <= 0) { onEnd(); return; }
+    const id = setInterval(() => setSecs(s => s - 1), 1000);
+    return () => clearInterval(id);
+  }, [running, secs]);
+  const m = Math.floor(secs / 60), s = secs % 60;
+  return <div class={`timer text-2xl font-bold text-center ${secs < 60 ? 'text-red-400' : ''}`}>{m}:{String(s).padStart(2,'0')}</div>;
+}
+
+function TypingIndicator() {
+  const [dots, setDots] = useState('');
+  useEffect(() => { const id = setInterval(() => setDots(d => d.length>=3?'':d+'.'), 400); return () => clearInterval(id); }, []);
+  return <span class="opacity-60">Interviewer typing{dots}</span>;
+}
+
+function App() {
+  const [company, setCompany] = useState('Google');
+  const [role, setRole] = useState('Software Engineer');
+  const [sessionId, setSessionId] = useState(null);
+  const [currentQ, setCurrentQ] = useState(null);
+  const [answers, setAnswers] = useState([]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [total, setTotal] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const endRef = useRef(null);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [answers, feedback]);
+
+  const start = async () => {
+    setLoading(true);
+    setFinished(false);
+    setFeedback(null);
+    setAnswers([]);
+    const r = await fetch(`${API}/start-interview`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company, role }),
+    }).then(r => r.json());
+    setSessionId(r.session_id);
+    setCurrentQ(r.question);
+    setTotal(r.total);
+    setTimerRunning(true);
+    setLoading(false);
+    setAnswers([{ role: 'interviewer', text: r.question, type: r.type }]);
+  };
+
+  const submitAnswer = async () => {
+    if (!input.trim() || !sessionId) return;
+    setAnswers(a => [...a, { role: 'you', text: input }]);
+    setInput('');
+    setTyping(true);
+    const r = await fetch(`${API}/answer`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, answer: input }),
+    }).then(r => r.json());
+    setTyping(false);
+    if (r.is_final) {
+      setCurrentQ(null);
+      setTimerRunning(false);
+      const fb = await fetch(`${API}/feedback?session_id=${sessionId}`).then(r => r.json());
+      setFeedback(fb);
+      setFinished(true);
+    } else if (r.follow_up) {
+      setCurrentQ(r.follow_up);
+      setAnswers(a => [...a, { role: 'interviewer', text: r.follow_up, type: r.type || 'general' }]);
+    }
+  };
+
+  const endInterview = () => {
+    setTimerRunning(false);
+    setFinished(true);
+    if (sessionId) fetch(`${API}/feedback?session_id=${sessionId}`).then(r => r.json()).then(setFeedback);
+  };
+
+  return <div class="max-w-2xl mx-auto p-4">
+    <h1 class="text-2xl font-bold mb-2">🎙 AI Interview Simulator</h1>
+    {!sessionId && <div>
+      <div class="flex gap-2 mb-2">
+        <select value={company} onChange={e => setCompany(e.target.value)} class="flex-1">
+          {['Google','Meta','Apple','OpenAI','Generic SWE'].map(c => <option key={c}>{c}</option>)}
+        </select>
+        <input class="flex-1" placeholder="Role (e.g., SWE Intern)" value={role} onChange={e => setRole(e.target.value)}/>
+      </div>
+      <button class="w-full" onClick={start} disabled={loading}>{loading ? 'Starting...' : '▶ Start Interview'}</button>
+    </div>}
+    {sessionId && !finished && <div>
+      <Timer running={timerRunning} onEnd={endInterview}/>
+      <div class="h-[400px] overflow-y-auto mb-2 space-y-2">
+        {answers.map((a,i) => <div key={i} class={`card fade-in ${a.role==='you' ? 'ml-8' : 'mr-8'}`}>
+          <p class={`text-xs mb-1 ${a.role==='you' ? 'text-green-400' : 'text-purple-400'}`}>
+            {a.role === 'you' ? 'You' : `Interviewer ${a.type ? `(${a.type})` : ''}`}
+          </p>
+          <p>{a.text}</p>
+        </div>)}
+        {typing && <div class="card mr-8"><TypingIndicator/></div>}
+        <div ref={endRef}/>
+      </div>
+      <div class="flex gap-2">
+        <textarea rows={2} class="flex-1" placeholder="Type your answer..." value={input} onChange={e => setInput(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), submitAnswer())}/>
+        <div class="flex flex-col gap-1">
+          <button onClick={submitAnswer} disabled={typing || !input.trim()}>Send</button>
+          <button onClick={endInterview} class="bg-red-600">End</button>
+        </div>
+      </div>
+    </div>}
+    {feedback && <div>
+      <div class="card text-center mb-4">
+        <p class="text-4xl font-bold text-purple-400">{feedback.overall}/100</p>
+        <p class="text-lg">{feedback.company} — {feedback.role}</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2 mb-4">
+        {Object.entries(feedback.scores).map(([k,v]) => <div key={k} class="card text-center">
+          <p class="text-sm opacity-60">{k.replace(/([A-Z])/g,' $1').trim()}</p>
+          <p class="text-xl font-bold">{v}%</p>
+        </div>)}
+      </div>
+      <div class="card mb-2"><h3 class="font-bold mb-1">✅ Strengths</h3><p>{feedback.strengths.join(', ')}</p></div>
+      <div class="card mb-2"><h3 class="font-bold mb-1">⚠️ Areas to Improve</h3><p>{feedback.weaknesses.join(', ')}</p></div>
+      <div class="card"><h3 class="font-bold mb-1">📝 Summary</h3><p>{feedback.summary}</p></div>
+      <button class="w-full mt-4" onClick={() => { setSessionId(null); setFeedback(null); }}>🔄 Try Again</button>
+    </div>}
+  </div>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+</script>
+</body>
+</html>
